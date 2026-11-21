@@ -12,7 +12,7 @@ function Login() {
   const [error, setError] = useState<string | null>(null);
 
   if (user) {
-    return <Navigate to="/account" replace />;
+    return <Navigate to="/dashboard" replace />;
   }
 
   async function handleLogin(username: string, password: string) {
@@ -20,7 +20,7 @@ function Login() {
 
     try {
       await loginUser(username, password);
-      navigate("/", { replace: true });
+      navigate("/dashboard", { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Login failed");
     }

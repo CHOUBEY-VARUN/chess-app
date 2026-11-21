@@ -5,6 +5,9 @@ import { Chessboard, type ChessboardOptions } from "react-chessboard";
 type LocalChessGameProps = {
   className?: string;
   initialFen?: string;
+  initialLastMove?: string | null;
+  boardOnly?: boolean;
+  onMove?: (fen: string, lastMove: string) => void;
 };
 
 const TURN_LABELS = {
@@ -42,10 +45,16 @@ function getGameStatus(game: Chess) {
   return `${currentTurn} to move.`;
 }
 
-function LocalChessGame({ className = "", initialFen }: LocalChessGameProps) {
+function LocalChessGame({
+  className = "",
+  initialFen,
+  initialLastMove = null,
+  boardOnly = false,
+  onMove,
+}: LocalChessGameProps) {
   const [game, setGame] = useState(() => createGame(initialFen));
   const [selectedSquare, setSelectedSquare] = useState<Square | null>(null);
-  const [lastMove, setLastMove] = useState<string | null>(null);
+  const [lastMove, setLastMove] = useState<string | null>(initialLastMove);
   const [moveError, setMoveError] = useState<string | null>(null);
 
   const currentTurn = TURN_LABELS[game.turn()];
@@ -92,14 +101,16 @@ function LocalChessGame({ className = "", initialFen }: LocalChessGameProps) {
 
       setGame(nextGame);
       setSelectedSquare(null);
-      setLastMove(`${TURN_LABELS[move.color]} played ${move.san}`);
+      const moveLabel = `${TURN_LABELS[move.color]} played ${move.san}`;
+      setLastMove(moveLabel);
       setMoveError(null);
+      onMove?.(nextGame.fen(), moveLabel);
       return true;
     } catch {
       setMoveError("Illegal move. Try a legal chess move.");
       return false;
     }
-  }, [currentTurn, game, isGameOver]);
+  }, [currentTurn, game, isGameOver, onMove]);
 
   const handleSquareClick = useCallback(({ piece, square }: Parameters<NonNullable<ChessboardOptions["onSquareClick"]>>[0]) => {
     if (isGameOver) {
@@ -143,6 +154,7 @@ function LocalChessGame({ className = "", initialFen }: LocalChessGameProps) {
       boardStyle: {
         border: "2px solid var(--color-ink-black)",
         borderRadius: "34px",
+        aspectRatio: "1 / 1",
         overflow: "hidden",
         background: "var(--color-ink-black)",
       },
@@ -171,7 +183,13 @@ function LocalChessGame({ className = "", initialFen }: LocalChessGameProps) {
     [applyMove, currentTurn, game, handleSquareClick, isGameOver, selectedSquare, legalDestinations],
   );
 
-  const rootClassName = ["local-chess-game", className].filter(Boolean).join(" ");
+  const rootClassName = [
+    "local-chess-game",
+    boardOnly ? "local-chess-game--board-only" : "",
+    className,
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   return (
     <section className={rootClassName} aria-label="Local chess game">
@@ -179,7 +197,7 @@ function LocalChessGame({ className = "", initialFen }: LocalChessGameProps) {
         <Chessboard options={chessboardOptions} />
       </div>
 
-      <aside className="local-chess-game__panel">
+      {!boardOnly && <aside className="local-chess-game__panel">
         <div className="local-chess-game__status-block">
           <p className="eyebrow">Current game</p>
           <h2>{status}</h2>
@@ -205,7 +223,7 @@ function LocalChessGame({ className = "", initialFen }: LocalChessGameProps) {
         >
           Reset game
         </button>
-      </aside>
+      </aside>}
     </section>
   );
 }

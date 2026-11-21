@@ -12,6 +12,7 @@ function PillNav({ className = "" }: PillNavProps) {
   const location = useLocation();
   const isHome = location.pathname === "/";
   const isLobby = location.pathname === "/lobby";
+  const isDashboard = location.pathname === "/dashboard";
   const wrapperClassName = ["pill-nav-wrap", className]
     .filter(Boolean)
     .join(" ");
@@ -53,6 +54,11 @@ function PillNav({ className = "" }: PillNavProps) {
 
           {user ? (
             <>
+              {!isDashboard && (
+                <Link to="/dashboard" className="pill-nav__link">
+                  Dashboard
+                </Link>
+              )}
               {!isLobby && (
                 <Link to="/lobby" className="pill-nav__link">
                   Lobby
