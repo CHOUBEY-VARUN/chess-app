@@ -133,10 +133,10 @@ function LocalChessGame({ className = "", initialFen }: LocalChessGameProps) {
       allowDrawingArrows: false,
       squareStyles: {
         ...(selectedSquare
-          ? { [selectedSquare]: { backgroundColor: "rgba(255, 214, 0, 0.55)" } }
+          ? { [selectedSquare]: { backgroundColor: "var(--square-selected)" } }
           : {}),
         ...Object.fromEntries(
-          legalDestinations.map((square) => [square, { backgroundColor: "rgba(255, 214, 0, 0.38)" }]),
+          legalDestinations.map((square) => [square, { backgroundColor: "var(--square-legal)" }]),
         ),
       },
       onSquareClick: handleSquareClick,
@@ -147,10 +147,10 @@ function LocalChessGame({ className = "", initialFen }: LocalChessGameProps) {
         background: "var(--color-ink-black)",
       },
       lightSquareStyle: {
-        backgroundColor: "var(--color-cream-paper)",
+        backgroundColor: "var(--square-light)",
       },
       darkSquareStyle: {
-        backgroundColor: "var(--color-fresh-grass)",
+        backgroundColor: "var(--square-dark)",
       },
       canDragPiece: ({ piece }) => {
         return !isGameOver && piece.pieceType[0] === game.turn();
