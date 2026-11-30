@@ -4,13 +4,18 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-  "dev": "ts-node-dev --respawn --transpile-only src/index.ts",
-  "build": "tsc",
-  "lint": "tsc --noEmit",
-  "typecheck": "tsc --noEmit",
-  "start": "node dist/index.js",
-  "db:setup": "node scripts/applySchema.js"
-},
+    "dev": "ts-node-dev --respawn --transpile-only src/index.ts",
+    "build": "tsc",
+    "lint": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "start": "node dist/index.js",
+    "db:setup": "node scripts/applySchema.js",
+    "test:db:up": "node scripts/integrationCompose.cjs up",
+    "test:db:setup": "node scripts/setupIntegrationDatabase.cjs",
+    "test:integration": "node scripts/runIntegrationTests.cjs",
+    "test:integration:safety": "node --test test/safety/integrationSafety.test.cjs",
+    "test:db:down": "node scripts/integrationCompose.cjs down"
+  },
   "keywords": [],
   "author": "",
   "license": "ISC",
@@ -32,6 +37,7 @@
     "@types/node": "^25.9.3",
     "@types/pg": "^8.20.0",
     "ts-node-dev": "^2.0.0",
+    "tsx": "^4.23.15",
     "typescript": "^6.0.3"
   }
 }

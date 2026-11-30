@@ -1,0 +1,30 @@
+name: chess-app-integration-test
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: chess_app_test
+      POSTGRES_USER: chess_test
+      POSTGRES_PASSWORD: chess_test_only
+    labels:
+      com.chess-app.integration-test: "true"
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - chess_app_test_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", "chess_test", "-d", "chess_app_test"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  chess_app_test_data:
+    labels:
+      com.chess-app.integration-test: "true"
+
+networks:
+  default:
+    labels:
+      com.chess-app.integration-test: "true"

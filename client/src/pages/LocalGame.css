@@ -42,6 +42,13 @@
   align-items: start;
 }
 
+.local-chess-game__board-column {
+  display: grid;
+  width: min(100%, 680px);
+  gap: 12px;
+  margin: 0 auto;
+}
+
 .local-chess-game__board-wrap {
   width: min(100%, 680px);
   margin: 0 auto;
@@ -144,6 +151,7 @@
     gap: 12px;
     padding: 14px;
   }
+
 }
 
 @media (max-width: 950px) and (max-height: 500px) and (orientation: landscape) {

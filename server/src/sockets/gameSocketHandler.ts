@@ -1,14 +1,16 @@
 import type { Server } from "socket.io";
+import { performance } from "node:perf_hooks";
 import {
   cancelRematch,
   getOnlineGameState,
-  joinOnlineGame,
+  joinOnlineGameWithTimeoutResult,
   makeOnlineMove,
   OnlineGameServiceError,
   requestRematch,
   startNewGameFromRoom,
+  type OnlineMoveResult,
 } from "../services/onlineGameService";
-import { RoomServiceError } from "../services/roomService";
+import { getRoomByCodeForUser, RoomServiceError } from "../services/roomService";
 import type {
   AuthenticatedSocket,
   AuthenticatedSocketData,
@@ -68,29 +70,38 @@ function parseMakeMovePayload(payload: unknown): MakeMovePayload {
     throw new OnlineGameServiceError("Move payload is invalid.");
   }
 
-  if (payload.promotion === undefined) {
-    return {
-      roomCode: payload.roomCode,
-      from: payload.from,
-      to: payload.to,
-    };
+  let promotion: PromotionPiece | undefined;
+  if (payload.promotion !== undefined) {
+    if (typeof payload.promotion !== "string") {
+      throw new OnlineGameServiceError("Promotion piece is invalid.");
+    }
+
+    const normalizedPromotion = payload.promotion.toLowerCase();
+    if (!isPromotionPiece(normalizedPromotion)) {
+      throw new OnlineGameServiceError("Promotion piece is invalid.");
+    }
+    promotion = normalizedPromotion;
   }
 
-  if (typeof payload.promotion !== "string") {
-    throw new OnlineGameServiceError("Promotion piece is invalid.");
-  }
-
-  const promotion = payload.promotion.toLowerCase();
-
-  if (!isPromotionPiece(promotion)) {
-    throw new OnlineGameServiceError("Promotion piece is invalid.");
-  }
+  const diagnostic = isRecord(payload.diagnostic) &&
+    typeof payload.diagnostic.moveId === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+      payload.diagnostic.moveId,
+    ) &&
+    typeof payload.diagnostic.clientSentAtEpochMs === "number" &&
+    Number.isSafeInteger(payload.diagnostic.clientSentAtEpochMs)
+    ? {
+        moveId: payload.diagnostic.moveId,
+        clientSentAtEpochMs: payload.diagnostic.clientSentAtEpochMs,
+      }
+    : undefined;
 
   return {
     roomCode: payload.roomCode,
     from: payload.from,
     to: payload.to,
-    promotion,
+    ...(promotion ? { promotion } : {}),
+    ...(diagnostic ? { diagnostic } : {}),
   };
 }
 
@@ -106,7 +117,7 @@ function getErrorMessage(error: unknown, fallbackMessage: string) {
   return fallbackMessage;
 }
 
-async function emitGameStateToRoom(io: OnlineChessServer, roomCode: string) {
+export async function emitGameStateToRoom(io: OnlineChessServer, roomCode: string) {
   const sockets = await io.in(roomCode).fetchSockets();
 
   await Promise.all(
@@ -127,6 +138,60 @@ async function emitGameStateToRoom(io: OnlineChessServer, roomCode: string) {
           message: getErrorMessage(error, "Failed to sync game state."),
         });
       }
+    }),
+  );
+}
+
+async function emitCommittedMoveToRoom(
+  io: OnlineChessServer,
+  result: OnlineMoveResult,
+) {
+  const sockets = await io.in(result.roomCode).fetchSockets();
+
+  await Promise.all(
+    sockets.map(async (playerSocket) => {
+      const committedPlayer = result.states.find(
+        ({ userId }) => userId === playerSocket.data.user.id,
+      );
+
+      // Room membership is authorized on join; retain a participant check here
+      // so stale or unrelated room members never receive game state.
+      if (!committedPlayer) {
+        return;
+      }
+
+      const serverEmittedAtEpochMs = Date.now();
+      const emittedAt = performance.now();
+      const state = {
+        ...committedPlayer.state,
+        diagnosticMoveId: result.diagnostics.moveId,
+        diagnosticServerEmittedAtEpochMs: serverEmittedAtEpochMs,
+      };
+      playerSocket.emit("gameState", state);
+
+      if (state.isGameOver) {
+        playerSocket.emit("gameOver", state);
+      }
+
+      console.info(JSON.stringify({
+        type: "online_move_server",
+        moveId: result.diagnostics.moveId,
+        recipientColor: state.playerColor,
+        clientToServerArrivalApproxMs:
+          result.diagnostics.clientSentAtEpochMs === null
+            ? null
+            : result.diagnostics.serverReceivedAtEpochMs -
+              result.diagnostics.clientSentAtEpochMs,
+        dbConnectionWaitMs: result.diagnostics.dbConnectionWaitMs,
+        snapshotQueryMs: result.diagnostics.snapshotQueryMs,
+        casStatementMs: result.diagnostics.casStatementMs,
+        totalMoveServiceMs: result.diagnostics.totalMoveServiceMs,
+        postPersistenceBroadcastPreparationMs:
+          emittedAt - result.diagnostics.afterPersistenceMonotonicMs,
+        serverMoveHandlerToEmitMs:
+          emittedAt - result.diagnostics.serverReceivedAtMonotonicMs,
+        serverToClientEmitAtEpochMs: serverEmittedAtEpochMs,
+      }));
     }),
   );
 }
@@ -179,17 +244,40 @@ export function registerGameSocketHandlers(
   socket: AuthenticatedSocket,
 ) {
   socket.on("joinRoom", async (payload: unknown) => {
+    let authorizedRoomCode: string | null = null;
+
     try {
       const { roomCode } = parseJoinRoomPayload(payload);
-      const state = await joinOnlineGame(roomCode, socket.data.user.id);
+      const authorizedRoom = await getRoomByCodeForUser(
+        roomCode,
+        socket.data.user.id,
+      );
+      authorizedRoomCode = authorizedRoom.roomCode;
+      await socket.join(authorizedRoomCode);
 
-      await socket.join(state.roomCode);
+      const { state, timeoutFinalized } = await joinOnlineGameWithTimeoutResult(
+        authorizedRoomCode,
+        socket.data.user.id,
+      );
+
+      if (timeoutFinalized) {
+        await emitGameStateToRoom(io, state.roomCode);
+        return;
+      }
+
       socket.emit("gameState", state);
 
       if (state.isGameOver) {
         socket.emit("gameOver", state);
       }
     } catch (error) {
+      if (authorizedRoomCode) {
+        try {
+          await socket.leave(authorizedRoomCode);
+        } catch {
+          // Preserve the state-retrieval error reported to this socket.
+        }
+      }
       socket.emit("roomError", {
         message: getErrorMessage(error, "Failed to join room."),
       });
@@ -197,11 +285,15 @@ export function registerGameSocketHandlers(
   });
 
   socket.on("makeMove", async (payload: unknown) => {
+    const serverReceivedAtMonotonicMs = performance.now();
+    const serverReceivedAtEpochMs = Date.now();
     try {
       const movePayload = parseMakeMovePayload(payload);
-      const roomCode = await makeOnlineMove(movePayload, socket.data.user.id);
-
-      await emitGameStateToRoom(io, roomCode);
+      const result = await makeOnlineMove(movePayload, socket.data.user.id, {
+        serverReceivedAtMonotonicMs,
+        serverReceivedAtEpochMs,
+      });
+      await emitCommittedMoveToRoom(io, result);
     } catch (error) {
       socket.emit("moveRejected", {
         message: getErrorMessage(error, "Move rejected."),

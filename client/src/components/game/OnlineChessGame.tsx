@@ -1,6 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Chess, type Square } from "chess.js";
 import { Chessboard, type ChessboardOptions } from "react-chessboard";
+import ChessClockRow from "./ChessClockRow";
 import {
   createOnlineChessSocket,
   type OnlineChessSocket,
@@ -17,6 +25,8 @@ type OnlineChessGameProps = {
 };
 
 type ConnectionStatus = "connecting" | "connected" | "disconnected";
+
+const CLOCK_REFRESH_MS = 100;
 
 const COLOR_LABELS: Record<PlayerColor, string> = {
   white: "White",
@@ -48,6 +58,17 @@ function getConnectionLabel(status: ConnectionStatus) {
 }
 
 function getPostGameTitle(gameState: OnlineGameState) {
+  if (gameState.endedReason === "timeout") {
+    const winner =
+      gameState.winnerUsername ??
+      (gameState.result === "white_win"
+        ? "White"
+        : gameState.result === "black_win"
+          ? "Black"
+          : "The opponent");
+    return `${winner} wins on time`;
+  }
+
   if (gameState.winnerUsername) {
     return `${gameState.winnerUsername} wins`;
   }
@@ -67,12 +88,67 @@ function OnlineChessGame({
   onRedirectToLobby,
 }: OnlineChessGameProps) {
   const socketRef = useRef<OnlineChessSocket | null>(null);
+  const clientMoveEmittedAtRef = useRef(new Map<string, number>());
+  const clientMoveReceivedAtRef = useRef(
+    new Map<string, { receivedAt: number; serverEmittedAtEpochMs?: number }>(),
+  );
   const [gameState, setGameState] = useState<OnlineGameState | null>(null);
+  const gameStateRef = useRef<OnlineGameState | null>(null);
+  const [clockSnapshotReceivedAt, setClockSnapshotReceivedAt] = useState(0);
+  const [clockNow, setClockNow] = useState(0);
   const [selectedSquare, setSelectedSquare] = useState<Square | null>(null);
   const [connectionStatus, setConnectionStatus] =
     useState<ConnectionStatus>("connecting");
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [moveError, setMoveError] = useState<string | null>(null);
+
+  const applyGameState = useCallback((nextState: OnlineGameState) => {
+    const currentState = gameStateRef.current;
+    if (currentState?.roomCode === nextState.roomCode) {
+      if (nextState.gameNumber < currentState.gameNumber) {
+        return false;
+      }
+
+      if (nextState.gameSessionId === currentState.gameSessionId) {
+        if (nextState.stateRevision < currentState.stateRevision) {
+          return false;
+        }
+
+        if (nextState.stateRevision === currentState.stateRevision) {
+          if (nextState.serverTimestamp <= currentState.serverTimestamp) {
+            return false;
+          }
+
+          const refreshedState = {
+            ...currentState,
+            whiteRemainingMs: nextState.whiteRemainingMs,
+            blackRemainingMs: nextState.blackRemainingMs,
+            clockStartedAt: nextState.clockStartedAt,
+            activeClockSide: nextState.activeClockSide,
+            clockExpired: nextState.clockExpired,
+            serverTimestamp: nextState.serverTimestamp,
+          };
+          setClockSnapshotReceivedAt(performance.now());
+          gameStateRef.current = refreshedState;
+          setGameState(refreshedState);
+          return true;
+        }
+      }
+    }
+
+    setClockSnapshotReceivedAt(performance.now());
+    gameStateRef.current = nextState;
+    setGameState(nextState);
+    return true;
+  }, []);
+
+  useEffect(() => {
+    const timerId = window.setInterval(() => {
+      setClockNow(performance.now());
+    }, CLOCK_REFRESH_MS);
+
+    return () => window.clearInterval(timerId);
+  }, []);
 
   useEffect(() => {
     const socket = createOnlineChessSocket(token);
@@ -100,26 +176,65 @@ function OnlineChessGame({
     });
 
     socket.on("gameState", (state) => {
-      setGameState(state);
+      const receivedAt = performance.now();
+      if (state.diagnosticMoveId) {
+        clientMoveReceivedAtRef.current.set(state.diagnosticMoveId, {
+          receivedAt,
+          serverEmittedAtEpochMs: state.diagnosticServerEmittedAtEpochMs,
+        });
+      }
+      if (!applyGameState(state)) {
+        if (state.diagnosticMoveId) {
+          clientMoveReceivedAtRef.current.delete(state.diagnosticMoveId);
+        }
+        return;
+      }
+
+      if (state.diagnosticMoveId) {
+        const moveId = state.diagnosticMoveId;
+        const emittedAt = clientMoveEmittedAtRef.current.get(moveId);
+        console.info(JSON.stringify({
+          type: "online_move_client_receive",
+          moveId,
+          playerColor: state.playerColor,
+          clientEmitToReceiveMs:
+            emittedAt === undefined ? null : receivedAt - emittedAt,
+          serverToClientDeliveryApproxMs:
+            state.diagnosticServerEmittedAtEpochMs === undefined
+              ? null
+              : Date.now() - state.diagnosticServerEmittedAtEpochMs,
+        }));
+        clientMoveEmittedAtRef.current.delete(moveId);
+      }
+
       setSelectedSquare(null);
       setConnectionError(null);
       setMoveError(null);
     });
 
     socket.on("gameOver", (state) => {
-      setGameState(state);
+      if (!applyGameState(state)) {
+        return;
+      }
+
       setSelectedSquare(null);
       setMoveError(null);
     });
 
     socket.on("rematchUpdated", (state) => {
-      setGameState(state);
+      if (!applyGameState(state)) {
+        return;
+      }
+
       setSelectedSquare(null);
       setMoveError(null);
     });
 
     socket.on("rematchStarted", (state) => {
-      setGameState(state);
+      if (!applyGameState(state)) {
+        return;
+      }
+
       setSelectedSquare(null);
       setConnectionError(null);
       setMoveError(null);
@@ -153,7 +268,27 @@ function OnlineChessGame({
       socketRef.current = null;
       socket.disconnect();
     };
-  }, [onRedirectToLobby, onRedirectToRoom, roomCode, token]);
+  }, [applyGameState, onRedirectToLobby, onRedirectToRoom, roomCode, token]);
+
+  useLayoutEffect(() => {
+    const moveId = gameState?.diagnosticMoveId;
+    if (!moveId) {
+      return;
+    }
+
+    const received = clientMoveReceivedAtRef.current.get(moveId);
+    if (!received) {
+      return;
+    }
+
+    console.info(JSON.stringify({
+      type: "online_move_client_render",
+      moveId,
+      playerColor: gameState.playerColor,
+      clientEventToReactCommitMs: performance.now() - received.receivedAt,
+    }));
+    clientMoveReceivedAtRef.current.delete(moveId);
+  }, [gameState]);
 
   const isMyTurn = Boolean(
     gameState && gameState.turn === gameState.playerColor,
@@ -161,6 +296,41 @@ function OnlineChessGame({
 
   const canInteract = Boolean(
     gameState && connectionStatus === "connected" && !gameState.isGameOver,
+  );
+
+  const elapsedSinceClockSnapshot = Math.max(
+    0,
+    clockNow - (clockSnapshotReceivedAt || clockNow),
+  );
+  const getDisplayedClock = (side: PlayerColor) => {
+    if (!gameState) {
+      return 0;
+    }
+
+    const remainingMs =
+      side === "white" ? gameState.whiteRemainingMs : gameState.blackRemainingMs;
+    const isRunning =
+      gameState.gameStatus === "active" &&
+      gameState.clockStartedAt !== null &&
+      gameState.activeClockSide === side &&
+      !gameState.clockExpired;
+
+    return isRunning
+      ? Math.max(0, remainingMs - elapsedSinceClockSnapshot)
+      : remainingMs;
+  };
+
+  const whiteDisplayedMs = getDisplayedClock("white");
+  const blackDisplayedMs = getDisplayedClock("black");
+  const whiteClockFlagged = Boolean(
+    gameState &&
+      ((gameState.clockExpired && gameState.activeClockSide === "white") ||
+        (gameState.endedReason === "timeout" && gameState.turn === "white")),
+  );
+  const blackClockFlagged = Boolean(
+    gameState &&
+      ((gameState.clockExpired && gameState.activeClockSide === "black") ||
+        (gameState.endedReason === "timeout" && gameState.turn === "black")),
   );
 
   const legalDestinations = useMemo(() => {
@@ -179,12 +349,31 @@ function OnlineChessGame({
       return false;
     }
 
+    while (clientMoveEmittedAtRef.current.size >= 16) {
+      const oldestMoveId = clientMoveEmittedAtRef.current.keys().next().value;
+      if (oldestMoveId === undefined) {
+        break;
+      }
+      clientMoveEmittedAtRef.current.delete(oldestMoveId);
+    }
+
+    const moveId = globalThis.crypto.randomUUID();
+    const clientSentAtEpochMs = Date.now();
+    const clientSentAtMonotonicMs = performance.now();
+    clientMoveEmittedAtRef.current.set(moveId, clientSentAtMonotonicMs);
     socketRef.current.emit("makeMove", {
       roomCode,
       from: sourceSquare,
       to: targetSquare,
       promotion: "q",
+      diagnostic: { moveId, clientSentAtEpochMs },
     });
+    console.info(JSON.stringify({
+      type: "online_move_client_emit",
+      moveId,
+      playerColor: gameState.playerColor,
+      clientSentAtMonotonicMs,
+    }));
     setSelectedSquare(null);
     setMoveError(null);
     return true;
@@ -308,13 +497,41 @@ function OnlineChessGame({
 
   return (
     <section className={rootClassName} aria-label="Online chess game">
-      <div className="online-chess-game__board-wrap">
-        {gameState ? (
-          <Chessboard options={chessboardOptions} />
-        ) : (
-          <div className="online-chess-game__board-placeholder">
-            Connecting board...
-          </div>
+      <div className="online-chess-game__board-column">
+        {gameState && (
+          <ChessClockRow
+            label="Black"
+            remainingMs={blackDisplayedMs}
+            isActive={
+              gameState.gameStatus === "active" &&
+              gameState.activeClockSide === "black" &&
+              !gameState.clockExpired
+            }
+            isFlagged={blackClockFlagged}
+          />
+        )}
+
+        <div className="online-chess-game__board-wrap">
+          {gameState ? (
+            <Chessboard options={chessboardOptions} />
+          ) : (
+            <div className="online-chess-game__board-placeholder">
+              Connecting board...
+            </div>
+          )}
+        </div>
+
+        {gameState && (
+          <ChessClockRow
+            label="White"
+            remainingMs={whiteDisplayedMs}
+            isActive={
+              gameState.gameStatus === "active" &&
+              gameState.activeClockSide === "white" &&
+              !gameState.clockExpired
+            }
+            isFlagged={whiteClockFlagged}
+          />
         )}
       </div>
 

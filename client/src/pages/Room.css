@@ -106,8 +106,17 @@
   align-items: start;
 }
 
-.online-chess-game__board-wrap {
+.online-chess-game__board-column {
+  display: grid;
   width: min(100%, 680px);
+  min-width: 0;
+  gap: 12px;
+  margin: 0 auto;
+}
+
+.online-chess-game__board-wrap {
+  width: 100%;
+  min-width: 0;
   margin: 0 auto;
 }
 
@@ -308,8 +317,12 @@
     gap: 16px;
   }
 
-  .online-chess-game__board-wrap {
+  .online-chess-game__board-column {
     width: min(100%, calc(100svh - 150px));
+  }
+
+  .online-chess-game__board-wrap {
+    width: 100%;
   }
 
   .online-chess-game__panel {
