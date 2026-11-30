@@ -11,6 +11,23 @@
     />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>ChessRoom</title>
+    <script>
+      (() => {
+        try {
+          const theme = localStorage.getItem("chessroom_theme");
+          document.documentElement.dataset.theme =
+            theme === "light" ? "light" : "dark";
+          document.documentElement.style.colorScheme =
+            theme === "light" ? "light" : "dark";
+          document.documentElement.style.backgroundColor =
+            theme === "light" ? "#f5f1e4" : "#151a17";
+        } catch {
+          document.documentElement.dataset.theme = "dark";
+          document.documentElement.style.colorScheme = "dark";
+          document.documentElement.style.backgroundColor = "#151a17";
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

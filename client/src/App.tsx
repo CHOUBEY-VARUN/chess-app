@@ -1,6 +1,7 @@
 import { BrowserRouter, Route, Routes } from "react-router-dom";
 import ProtectedRoute from "./components/home/common/ProtectedRoute";
 import Account from "./pages/Account";
+import Dashboard from "./pages/Dashboard";
 import Home from "./pages/Home";
 import Lobby from "./pages/Lobby";
 import LocalGame from "./pages/LocalGame";
@@ -15,6 +16,14 @@ function App() {
         <Route path="/" element={<Home />} />
         <Route path="/login" element={<Login />} />
         <Route path="/register" element={<Register />} />
+        <Route
+          path="/dashboard"
+          element={
+            <ProtectedRoute>
+              <Dashboard />
+            </ProtectedRoute>
+          }
+        />
         <Route
           path="/account"
           element={

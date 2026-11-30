@@ -66,7 +66,7 @@
 
 .board-story__copy,
 .hero-card {
-  border: 1px solid rgba(44, 46, 42, 0.12);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-card);
   background: var(--color-pure-white);
 }
@@ -110,11 +110,11 @@
 }
 
 .square.light {
-  background: var(--color-cream-paper);
+  background: var(--square-light);
 }
 
 .square.dark {
-  background: var(--color-fresh-grass);
+  background: var(--square-dark);
 }
 
 .square-piece::before {
@@ -173,7 +173,7 @@
   gap: 14px;
   overflow: hidden;
   padding: 28px;
-  border: 1px solid rgba(44, 46, 42, 0.12);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-card);
   background: var(--color-pure-white);
 }

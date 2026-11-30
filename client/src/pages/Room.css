@@ -21,7 +21,7 @@
 .room-hero,
 .room-card,
 .room-game-card {
-  border: 1px solid rgba(44, 46, 42, 0.12);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-card);
   background: var(--color-pure-white);
 }
@@ -68,8 +68,8 @@
   padding: 12px 16px;
   border: 1px solid var(--color-ink-black);
   border-radius: var(--radius-pill);
-  background: rgba(142, 212, 98, 0.26);
-  color: var(--color-ink-black);
+  background: var(--success-surface);
+  color: var(--text-primary);
   font-size: var(--text-body-lg);
   font-weight: 700;
   overflow-wrap: anywhere;
@@ -106,8 +106,17 @@
   align-items: start;
 }
 
-.online-chess-game__board-wrap {
+.online-chess-game__board-column {
+  display: grid;
   width: min(100%, 680px);
+  min-width: 0;
+  gap: 12px;
+  margin: 0 auto;
+}
+
+.online-chess-game__board-wrap {
+  width: 100%;
+  min-width: 0;
   margin: 0 auto;
 }
 
@@ -116,10 +125,10 @@
   width: 100%;
   aspect-ratio: 1;
   place-items: center;
-  border: 2px dashed rgba(44, 46, 42, 0.3);
+  border: 2px dashed var(--border-strong);
   border-radius: 34px;
   color: var(--color-stone-gray);
-  background: rgba(224, 219, 206, 0.45);
+  background: var(--surface-raised);
   font-size: var(--text-body-lg);
   font-weight: 700;
 }
@@ -128,9 +137,9 @@
   display: grid;
   gap: 18px;
   padding: 24px;
-  border: 1px solid rgba(44, 46, 42, 0.12);
+  border: 1px solid var(--border-subtle);
   border-radius: 34px;
-  background: rgba(224, 219, 206, 0.45);
+  background: var(--surface-raised);
 }
 
 .online-chess-game__status-block {
@@ -168,7 +177,7 @@
 
 .online-chess-game__error {
   color: var(--color-ink-black);
-  background: rgba(255, 112, 93, 0.16);
+  background: var(--error-surface);
 }
 
 .online-chess-game__connection {
@@ -204,7 +213,7 @@
   display: grid;
   gap: 16px;
   padding: 18px;
-  border: 1px solid rgba(44, 46, 42, 0.12);
+  border: 1px solid var(--border-subtle);
   border-radius: 28px;
   background: var(--color-pure-white);
 }
@@ -308,8 +317,12 @@
     gap: 16px;
   }
 
-  .online-chess-game__board-wrap {
+  .online-chess-game__board-column {
     width: min(100%, calc(100svh - 150px));
+  }
+
+  .online-chess-game__board-wrap {
+    width: 100%;
   }
 
   .online-chess-game__panel {

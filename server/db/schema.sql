@@ -54,9 +54,15 @@ CREATE TABLE IF NOT EXISTS game_sessions (
         'fifty_move_rule',
         'draw',
         'new_game',
-        'abandoned'
+        'abandoned',
+        'timeout'
       )
     ),
+  white_remaining_ms BIGINT NOT NULL DEFAULT 600000,
+  black_remaining_ms BIGINT NOT NULL DEFAULT 600000,
+  clock_started_at TIMESTAMPTZ,
+  time_control_ms BIGINT NOT NULL DEFAULT 600000,
+  state_revision BIGINT NOT NULL DEFAULT 0,
   white_rematch_requested_at TIMESTAMP,
   black_rematch_requested_at TIMESTAMP,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -65,6 +71,85 @@ CREATE TABLE IF NOT EXISTS game_sessions (
   CONSTRAINT game_sessions_distinct_players CHECK (white_user_id <> black_user_id),
   CONSTRAINT game_sessions_room_game_number_unique UNIQUE (room_id, game_number)
 );
+
+-- CREATE TABLE IF NOT EXISTS does not change an existing installation. Keep
+-- these additive upgrades here because `npm run db:setup` applies this file.
+ALTER TABLE game_sessions
+  ADD COLUMN IF NOT EXISTS white_remaining_ms BIGINT NOT NULL DEFAULT 600000,
+  ADD COLUMN IF NOT EXISTS black_remaining_ms BIGINT NOT NULL DEFAULT 600000,
+  ADD COLUMN IF NOT EXISTS clock_started_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS time_control_ms BIGINT NOT NULL DEFAULT 600000,
+  ADD COLUMN IF NOT EXISTS state_revision BIGINT NOT NULL DEFAULT 0;
+
+-- Repair nullable values if a prior partial schema change created the fields.
+UPDATE game_sessions
+SET white_remaining_ms = COALESCE(white_remaining_ms, 600000),
+    black_remaining_ms = COALESCE(black_remaining_ms, 600000),
+    time_control_ms = COALESCE(time_control_ms, 600000),
+    state_revision = COALESCE(state_revision, 0)
+WHERE white_remaining_ms IS NULL
+   OR black_remaining_ms IS NULL
+   OR time_control_ms IS NULL
+   OR state_revision IS NULL;
+
+ALTER TABLE game_sessions
+  ALTER COLUMN white_remaining_ms SET DEFAULT 600000,
+  ALTER COLUMN white_remaining_ms SET NOT NULL,
+  ALTER COLUMN black_remaining_ms SET DEFAULT 600000,
+  ALTER COLUMN black_remaining_ms SET NOT NULL,
+  ALTER COLUMN time_control_ms SET DEFAULT 600000,
+  ALTER COLUMN time_control_ms SET NOT NULL,
+  ALTER COLUMN state_revision SET DEFAULT 0,
+  ALTER COLUMN state_revision SET NOT NULL;
+
+DO $$
+BEGIN
+  -- Recreate these checks on every schema application. This repairs an
+  -- existing same-named constraint if its definition was changed or weakened.
+  ALTER TABLE game_sessions
+    DROP CONSTRAINT IF EXISTS game_sessions_white_remaining_ms_check;
+  ALTER TABLE game_sessions
+    ADD CONSTRAINT game_sessions_white_remaining_ms_check
+    CHECK (white_remaining_ms >= 0 AND white_remaining_ms <= 9007199254740991);
+
+  ALTER TABLE game_sessions
+    DROP CONSTRAINT IF EXISTS game_sessions_black_remaining_ms_check;
+  ALTER TABLE game_sessions
+    ADD CONSTRAINT game_sessions_black_remaining_ms_check
+    CHECK (black_remaining_ms >= 0 AND black_remaining_ms <= 9007199254740991);
+
+  ALTER TABLE game_sessions
+    DROP CONSTRAINT IF EXISTS game_sessions_time_control_ms_check;
+  ALTER TABLE game_sessions
+    ADD CONSTRAINT game_sessions_time_control_ms_check
+    CHECK (time_control_ms > 0 AND time_control_ms <= 9007199254740991);
+
+  ALTER TABLE game_sessions
+    DROP CONSTRAINT IF EXISTS game_sessions_state_revision_check;
+  ALTER TABLE game_sessions
+    ADD CONSTRAINT game_sessions_state_revision_check
+    CHECK (state_revision >= 0 AND state_revision <= 9007199254740991);
+
+  -- Replace the original check with the same allowed reasons plus timeout.
+  ALTER TABLE game_sessions
+    DROP CONSTRAINT IF EXISTS game_sessions_ended_reason_check;
+  ALTER TABLE game_sessions
+    ADD CONSTRAINT game_sessions_ended_reason_check
+    CHECK (
+      ended_reason IS NULL
+      OR ended_reason IN (
+        'checkmate',
+        'stalemate',
+        'insufficient_material',
+        'threefold_repetition',
+        'fifty_move_rule',
+        'draw',
+        'new_game',
+        'abandoned',
+        'timeout'
+      )
+    );
+END $$;
 
 CREATE INDEX IF NOT EXISTS rooms_status_created_at_idx
   ON rooms (status, created_at);

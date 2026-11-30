@@ -12,7 +12,7 @@ function Register() {
   const [error, setError] = useState<string | null>(null);
 
   if (user) {
-    return <Navigate to="/account" replace />;
+    return <Navigate to="/dashboard" replace />;
   }
 
   async function handleRegister(username: string, password: string) {
@@ -20,7 +20,7 @@ function Register() {
 
     try {
       await registerUser(username, password);
-      navigate("/account", { replace: true });
+      navigate("/dashboard", { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Registration failed");
     }

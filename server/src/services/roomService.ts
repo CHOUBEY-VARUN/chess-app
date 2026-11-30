@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import type { PoolClient } from "pg";
 import { pool } from "../db";
+import { createInitialGameSession } from "./gameSessionService";
 
 export type QuickPlayAction = "created" | "joined";
 
@@ -51,6 +52,12 @@ export type NewRoomResult = {
   oldRoom: RoomResponse;
   newRoom: RoomResponse;
   opponentUserId: number;
+  latestGameSessionId: number;
+};
+
+type RoomGameSessionRow = {
+  id: number;
+  status: "active" | "completed" | "abandoned";
 };
 
 export class RoomServiceError extends Error {
@@ -230,39 +237,68 @@ export async function startQuickPlay(userId: number): Promise<QuickPlayResult> {
     };
   }
 
-  const joinResult = await pool.query<RoomRow>(
-    `
-      WITH joined_room AS (
-        UPDATE rooms
-        SET opponent_user_id = $1,
-            status = 'active',
-            closed_reason = NULL,
-            closed_by_user_id = NULL,
-            closed_at = NULL,
-            updated_at = CURRENT_TIMESTAMP
-        WHERE id = (
-          SELECT id
-          FROM rooms
-          WHERE status = 'waiting'
-            AND opponent_user_id IS NULL
-            AND host_user_id <> $1
-            AND created_at >= CURRENT_TIMESTAMP - ($2 * INTERVAL '1 minute')
-          ORDER BY created_at ASC
-          FOR UPDATE SKIP LOCKED
-          LIMIT 1
-        )
-        RETURNING id, room_code, host_user_id, opponent_user_id, status,
-          closed_reason, closed_by_user_id, closed_at, created_at, updated_at
-      )
-      SELECT ${roomSelectFields("joined_room")}
-      FROM joined_room
-      JOIN users AS host_user ON host_user.id = joined_room.host_user_id
-      LEFT JOIN users AS opponent_user ON opponent_user.id = joined_room.opponent_user_id
-    `,
-    [userId, WAITING_ROOM_MATCH_WINDOW_MINUTES],
-  );
+  const client = await pool.connect();
+  let transactionStarted = false;
+  let joinedRoom: RoomRow | undefined;
 
-  const joinedRoom = joinResult.rows[0];
+  try {
+    await client.query("BEGIN");
+    transactionStarted = true;
+
+    const joinResult = await client.query<RoomRow>(
+      `
+        WITH joined_room AS (
+          UPDATE rooms
+          SET opponent_user_id = $1,
+              status = 'active',
+              closed_reason = NULL,
+              closed_by_user_id = NULL,
+              closed_at = NULL,
+              updated_at = CURRENT_TIMESTAMP
+          WHERE id = (
+            SELECT id
+            FROM rooms
+            WHERE status = 'waiting'
+              AND opponent_user_id IS NULL
+              AND host_user_id <> $1
+              AND created_at >= CURRENT_TIMESTAMP - ($2 * INTERVAL '1 minute')
+            ORDER BY created_at ASC
+            FOR UPDATE SKIP LOCKED
+            LIMIT 1
+          )
+          RETURNING id, room_code, host_user_id, opponent_user_id, status,
+            closed_reason, closed_by_user_id, closed_at, created_at, updated_at
+        )
+        SELECT ${roomSelectFields("joined_room")}
+        FROM joined_room
+        JOIN users AS host_user ON host_user.id = joined_room.host_user_id
+        LEFT JOIN users AS opponent_user ON opponent_user.id = joined_room.opponent_user_id
+      `,
+      [userId, WAITING_ROOM_MATCH_WINDOW_MINUTES],
+    );
+
+    joinedRoom = joinResult.rows[0];
+
+    if (joinedRoom) {
+      await createInitialGameSession(client, {
+        roomId: joinedRoom.id,
+        gameNumber: 1,
+        whiteUserId: joinedRoom.host_user_id,
+        blackUserId: userId,
+      });
+    }
+
+    await client.query("COMMIT");
+    transactionStarted = false;
+  } catch (error) {
+    if (transactionStarted) {
+      await rollbackTransaction(client);
+    }
+
+    throw error;
+  } finally {
+    client.release();
+  }
 
   if (joinedRoom) {
     return {
@@ -366,6 +402,13 @@ export async function joinRoomByCode(roomCodeInput: string, userId: number) {
       throw new RoomServiceError(500, "Failed to join room");
     }
 
+    await createInitialGameSession(client, {
+      roomId: room.id,
+      gameNumber: 1,
+      whiteUserId: room.host_user_id,
+      blackUserId: userId,
+    });
+
     await client.query("COMMIT");
     transactionStarted = false;
 
@@ -415,22 +458,6 @@ export async function getRoomByCodeForUser(
   return toRoomResponse(room);
 }
 
-export async function closeRoomAsGameOver(roomId: number) {
-  await pool.query(
-    `
-      UPDATE rooms
-      SET status = 'completed',
-          closed_reason = 'game_over',
-          closed_by_user_id = NULL,
-          closed_at = COALESCE(closed_at, CURRENT_TIMESTAMP),
-          updated_at = CURRENT_TIMESTAMP
-      WHERE id = $1
-        AND closed_reason IS NULL
-    `,
-    [roomId],
-  );
-}
-
 export async function closeRoomAndCreateNewRoom(
   roomCodeInput: string,
   userId: number,
@@ -474,8 +501,37 @@ export async function closeRoomAndCreateNewRoom(
       throw new RoomServiceError(409, "This room does not have an opponent");
     }
 
-    if (room.closed_reason === "new_game") {
-      throw new RoomServiceError(409, "This room is already closed");
+    if (room.status !== "completed" || room.closed_reason !== "game_over") {
+      throw new RoomServiceError(
+        409,
+        "New Game is available only after the game ends",
+      );
+    }
+
+    // Keep this check under the room lock and use room -> session lock order,
+    // matching rematch acceptance. Lock all session rows so malformed older
+    // active rows cannot be stranded under the room being closed.
+    const sessionsResult = await client.query<RoomGameSessionRow>(
+      `
+        SELECT id, status
+        FROM game_sessions
+        WHERE room_id = $1
+        ORDER BY game_number DESC
+        FOR UPDATE
+      `,
+      [room.id],
+    );
+    const latestSession = sessionsResult.rows[0];
+
+    if (
+      !latestSession ||
+      latestSession.status !== "completed" ||
+      sessionsResult.rows.some((session) => session.status === "active")
+    ) {
+      throw new RoomServiceError(
+        409,
+        "The room has an active or incomplete game and cannot be closed",
+      );
     }
 
     const closedResult = await client.query<RoomRow>(
@@ -488,6 +544,14 @@ export async function closeRoomAndCreateNewRoom(
               closed_at = CURRENT_TIMESTAMP,
               updated_at = CURRENT_TIMESTAMP
           WHERE id = $2
+            AND status = 'completed'
+            AND closed_reason = 'game_over'
+            AND NOT EXISTS (
+              SELECT 1
+              FROM game_sessions
+              WHERE room_id = $2
+                AND status = 'active'
+            )
           RETURNING id, room_code, host_user_id, opponent_user_id, status,
             closed_reason, closed_by_user_id, closed_at, created_at, updated_at
         )
@@ -498,6 +562,13 @@ export async function closeRoomAndCreateNewRoom(
       `,
       [userId, room.id],
     );
+
+    if (closedResult.rowCount !== 1) {
+      throw new RoomServiceError(
+        409,
+        "The room changed before the new game could be started",
+      );
+    }
 
     await client.query(
       `
@@ -525,6 +596,7 @@ export async function closeRoomAndCreateNewRoom(
     return {
       oldRoom: toRoomResponse(closedResult.rows[0]),
       newRoom,
+      latestGameSessionId: latestSession.id,
       opponentUserId:
         room.host_user_id === userId ? room.opponent_user_id : room.host_user_id,
     };

@@ -10,6 +10,20 @@ export type GameStatus = "active" | "completed" | "abandoned";
 
 export type GameResult = "white_win" | "black_win" | "draw";
 
+export type GameEndedReason =
+  | "checkmate"
+  | "stalemate"
+  | "insufficient_material"
+  | "threefold_repetition"
+  | "fifty_move_rule"
+  | "draw"
+  | "new_game"
+  | "abandoned"
+  | "timeout";
+
+/** Milliseconds are JSON numbers; the persistence boundary retains BIGINT strings. */
+export type ClockMilliseconds = number;
+
 export type JoinRoomPayload = {
   roomCode: string;
 };
@@ -19,6 +33,10 @@ export type MakeMovePayload = {
   from: string;
   to: string;
   promotion?: PromotionPiece;
+  diagnostic?: {
+    moveId: string;
+    clientSentAtEpochMs: number;
+  };
 };
 
 export type RoomActionPayload = {
@@ -55,12 +73,23 @@ export type OnlineGameState = {
   isStalemate: boolean;
   isGameOver: boolean;
   result: GameResult | null;
+  endedReason: GameEndedReason | null;
   winnerUsername: string | null;
   lastMove: LastMove | null;
+  whiteRemainingMs: ClockMilliseconds;
+  blackRemainingMs: ClockMilliseconds;
+  clockStartedAt: string | null;
+  timeControlMs: ClockMilliseconds;
+  activeClockSide: PlayerColor | null;
+  clockExpired: boolean;
+  serverTimestamp: string;
+  stateRevision: number;
   playerColor: PlayerColor;
   rematch: RematchState;
   canRequestRematch: boolean;
   canStartNewGame: boolean;
+  diagnosticMoveId?: string;
+  diagnosticServerEmittedAtEpochMs?: number;
 };
 
 export type SocketErrorPayload = {
